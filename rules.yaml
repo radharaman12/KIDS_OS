@@ -1,0 +1,122 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# KIDS — Detection Rules & Threshold Configuration
+# Single source of truth used by both the detection engine and the dashboard UI.
+# ─────────────────────────────────────────────────────────────────────────────
+
+general:
+  refresh_interval_seconds: 3
+  history_maxlen: 60            # 60 samples × 3s ≈ 180s window
+  alert_cooldown_seconds: 60    # Suppress duplicate alerts for same key within window
+  zscore_window: 20             # Rolling samples used for statistical spike detection
+  zscore_threshold: 3.0         # Standard deviations above rolling mean
+  zscore_min_samples: 8         # Warm-up samples required before z-score activates
+  calibration_samples: 15       # Live samples collected before baseline ML adapts
+
+thresholds:
+  cpu:
+    label: "CPU Usage"
+    unit: "%"
+    warning: 75.0
+    critical: 90.0
+    min_delta_for_zscore: 15.0  # Ignore tiny fluctuations when std is near zero
+  memory:
+    label: "Memory"
+    unit: "%"
+    warning: 85.0
+    critical: 95.0
+    min_delta_for_zscore: 8.0
+  net_rx:
+    label: "Net RX"
+    unit: "KB/s"
+    warning: 500.0
+    critical: 800.0
+    min_delta_for_zscore: 150.0
+  net_tx:
+    label: "Net TX"
+    unit: "KB/s"
+    warning: 400.0
+    critical: 700.0
+    min_delta_for_zscore: 120.0
+  disk:
+    label: "Disk Usage"
+    unit: "%"
+    warning: 85.0
+    critical: 95.0
+    min_delta_for_zscore: 5.0
+
+process_rules:
+  # Suspicious binary names flagged by the watchlist (only when not allowlisted).
+  watchlist:
+    - name: "nc"
+      severity: "CRITICAL"
+      description: "Netcat network utility often used for reverse shells or data exfiltration"
+    - name: "ncat"
+      severity: "CRITICAL"
+      description: "Ncat utility capable of reverse shells and pivoting"
+    - name: "netcat"
+      severity: "CRITICAL"
+      description: "Netcat utility often used for reverse shells"
+    - name: "nmap"
+      severity: "CRITICAL"
+      description: "Network scanner indicative of reconnaissance or port scanning"
+    - name: "masscan"
+      severity: "CRITICAL"
+      description: "High-rate port scanner indicative of network reconnaissance"
+    - name: "socat"
+      severity: "WARNING"
+      description: "Socket relay utility frequently used for tunneling or shells"
+    - name: "perl"
+      severity: "WARNING"
+      description: "Scripting interpreter occasionally used in post-exploitation payloads"
+      require_cmdline_match: true
+
+  # Regex patterns matched against full process command lines (case-insensitive).
+  cmdline_patterns:
+    - id: "reverse-shell-netcat"
+      pattern: '\b(nc|ncat|netcat)\b.*\s(-e|-c)\s*(/bin/)?(ba)?sh'
+      severity: "CRITICAL"
+      description: "Possible reverse shell via netcat exec flag"
+    - id: "reverse-shell-bash"
+      pattern: '/dev/tcp/[0-9a-zA-Z.-]+/[0-9]+'
+      severity: "CRITICAL"
+      description: "Possible Bash /dev/tcp reverse shell connection"
+    - id: "reverse-shell-interp"
+      pattern: '\b(python3?|perl|ruby)\b.*(socket\.connect|IO::Socket|TCPSocket)'
+      severity: "CRITICAL"
+      description: "Possible scripting-language reverse shell"
+    - id: "port-scan-flags"
+      pattern: '\b(nmap|masscan)\b.*\s(-sS|-sT|-sU|-sV|-p-|Aggressive|-A)\b'
+      severity: "CRITICAL"
+      description: "Active port-scanning flags detected in command line"
+    - id: "curl-pipe-shell"
+      pattern: '\b(curl|wget)\b.*\|\s*(sudo\s+)?(ba)?sh\b'
+      severity: "WARNING"
+      description: "Remote script piped directly into shell"
+    - id: "priv-esc-chmod-suid"
+      pattern: '\bchmod\b.*\s(\+s|4755|4777)\b'
+      severity: "WARNING"
+      description: "SUID permission change detected"
+
+  # Unusual parent -> child process lineage pairs.
+  lineage_rules:
+    - parents: ["nginx", "apache2", "httpd", "caddy"]
+      children: ["sh", "bash", "zsh", "dash", "nc", "ncat", "python3", "perl"]
+      severity: "CRITICAL"
+      description: "Web server spawned an unexpected shell or interpreter"
+    - parents: ["mysqld", "postgres", "mongod", "redis-server"]
+      children: ["sh", "bash", "nc", "ncat", "curl", "wget"]
+      severity: "CRITICAL"
+      description: "Database daemon spawned an unexpected shell or network tool"
+    - parents: ["crond", "cron"]
+      children: ["nc", "ncat", "nmap"]
+      severity: "WARNING"
+      description: "Scheduled job launched a reconnaissance or shell tool"
+
+  allowlist: []
+
+ml:
+  model_path: "models/isolation_forest.joblib"
+  eval_report_path: "models/eval_report.json"
+  contamination: 0.05
+  random_state: 42
+  features: ["cpu", "memory", "net_rx", "net_tx", "disk"]

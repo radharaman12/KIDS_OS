@@ -1,27 +1,25 @@
 """
-Kernel-Level Intrusion Detection System (KIDS)
-A simulated real-time security monitoring dashboard built with Streamlit.
+Kernel-Level & Host Intrusion Detection System (KIDS)
+Real-time security monitoring dashboard built with Streamlit, psutil, SQLite, and scikit-learn.
 """
 
-import streamlit as st
-import pandas as pd
-import numpy as np
-import time
-import random
-from datetime import datetime, timedelta
-from collections import deque
+from __future__ import annotations
+
+import html
 import json
+from datetime import datetime, timedelta
+from typing import Any
 
-# ─── Page Configuration ──────────────────────────────────────────────────────
-st.set_page_config(
-    page_title="KIDS — Kernel Intrusion Detection",
-    page_icon="🛡️",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
+import altair as alt
+import pandas as pd
+import streamlit as st
 
-# ─── Custom CSS ───────────────────────────────────────────────────────────────
-st.markdown("""
+from database import AlertStorage
+from detector import PROJECT_ROOT, DetectionEngine, load_rules_config
+from monitor import CSVReplayCollector, LiveHostCollector, SimulationCollector
+
+# ─── Custom Dark Theme CSS ───────────────────────────────────────────────────
+DARK_THEME_CSS = """
 <style>
 /* ── Import fonts ── */
 @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Rajdhani:wght@400;500;600;700&family=Exo+2:wght@300;400;600;700&display=swap');
@@ -38,7 +36,7 @@ st.markdown("""
     --accent-yellow: #ffcc00;
     --accent-orange: #ff6a00;
     --text-primary:  #e2eaf5;
-    --text-muted:    #5a7a9a;
+    --text-muted:    #7a9ab8;
     --border:        #1a3050;
     --glow-green:    0 0 12px rgba(0,255,136,0.4);
     --glow-red:      0 0 12px rgba(255,51,85,0.5);
@@ -66,20 +64,20 @@ h1, h2, h3, .stMarkdown h1, .stMarkdown h2, .stMarkdown h3 {
 }
 
 /* ── Metric cards ── */
-[data-testid="metric-container"] {
+[data-testid="stMetric"], [data-testid="metric-container"] {
     background: var(--bg-card) !important;
     border: 1px solid var(--border) !important;
     border-radius: 8px !important;
-    padding: 16px !important;
+    padding: 14px 16px !important;
 }
 [data-testid="stMetricValue"] {
     font-family: 'Share Tech Mono', monospace !important;
-    font-size: 1.8rem !important;
+    font-size: 1.65rem !important;
 }
 
 /* ── Charts background ── */
 [data-testid="stArrowVegaLiteChart"], .stPlotlyChart,
-[data-testid="stArrowAltairChart"] {
+[data-testid="stArrowAltairChart"], [data-testid="stVegaLiteChart"] {
     background: var(--bg-card) !important;
     border-radius: 8px !important;
     border: 1px solid var(--border) !important;
@@ -94,7 +92,7 @@ h1, h2, h3, .stMarkdown h1, .stMarkdown h2, .stMarkdown h3 {
 }
 
 /* ── Buttons ── */
-.stButton > button {
+.stButton > button, .stDownloadButton > button {
     background: transparent !important;
     border: 1px solid var(--accent-cyan) !important;
     color: var(--accent-cyan) !important;
@@ -104,7 +102,7 @@ h1, h2, h3, .stMarkdown h1, .stMarkdown h2, .stMarkdown h3 {
     border-radius: 4px !important;
     transition: all 0.2s ease !important;
 }
-.stButton > button:hover {
+.stButton > button:hover, .stDownloadButton > button:hover {
     background: rgba(0,212,255,0.1) !important;
     box-shadow: var(--glow-cyan) !important;
 }
@@ -151,8 +149,8 @@ h1, h2, h3, .stMarkdown h1, .stMarkdown h2, .stMarkdown h3 {
     color: #99eaff;
 }
 
-/* ── Status badge ── */
-.badge-online {
+/* ── Status badges ── */
+.badge-online, .badge-live {
     display: inline-block;
     background: rgba(0,255,136,0.15);
     border: 1px solid var(--accent-green);
@@ -176,6 +174,18 @@ h1, h2, h3, .stMarkdown h1, .stMarkdown h2, .stMarkdown h3 {
     letter-spacing: 2px;
     animation: pulse-red 1s infinite;
 }
+.badge-sim, .badge-calibrating {
+    display: inline-block;
+    background: rgba(0,212,255,0.12);
+    border: 1px solid var(--accent-cyan);
+    color: var(--accent-cyan);
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 0.7rem;
+    padding: 2px 10px;
+    border-radius: 20px;
+    letter-spacing: 1.5px;
+    margin-left: 6px;
+}
 @keyframes pulse-green {
     0%,100% { box-shadow: 0 0 4px rgba(0,255,136,0.3); }
     50%      { box-shadow: 0 0 12px rgba(0,255,136,0.7); }
@@ -190,12 +200,24 @@ h1, h2, h3, .stMarkdown h1, .stMarkdown h2, .stMarkdown h3 {
     background: linear-gradient(90deg, rgba(0,212,255,0.1) 0%, transparent 100%);
     border-left: 3px solid var(--accent-cyan);
     padding: 8px 16px;
-    margin-bottom: 20px;
+    margin-bottom: 18px;
     font-family: 'Rajdhani', sans-serif;
     font-size: 1.3rem;
     font-weight: 700;
     letter-spacing: 3px;
     color: var(--accent-cyan);
+}
+
+/* ── Repeat chip inside alert boxes ── */
+.repeat-chip {
+    display: inline-block;
+    background: rgba(255,255,255,0.12);
+    border: 1px solid rgba(255,255,255,0.22);
+    border-radius: 10px;
+    padding: 0 7px;
+    margin-left: 8px;
+    font-size: 0.72rem;
+    color: #e2eaf5;
 }
 
 /* ── Mono text ── */
@@ -209,205 +231,225 @@ h1, h2, h3, .stMarkdown h1, .stMarkdown h2, .stMarkdown h3 {
 /* ── Divider ── */
 hr { border-color: var(--border) !important; }
 </style>
-""", unsafe_allow_html=True)
+"""
 
-# ─── Imports for ML & data ────────────────────────────────────────────────────
-from sklearn.ensemble import IsolationForest
-import io
+# ─── Page Configuration ──────────────────────────────────────────────────────
+st.set_page_config(
+    page_title="KIDS — Host & Kernel Intrusion Detection",
+    page_icon="🛡️",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+st.markdown(DARK_THEME_CSS, unsafe_allow_html=True)
+
+# ─── Cached Shared Resources ─────────────────────────────────────────────────
+@st.cache_resource
+def get_rules_config() -> dict[str, Any]:
+    return load_rules_config()
+
+
+@st.cache_resource
+def get_storage() -> AlertStorage:
+    return AlertStorage()
+
+
+CONFIG = get_rules_config()
+STORAGE = get_storage()
+REFRESH_SECONDS = int(CONFIG["general"].get("refresh_interval_seconds", 3))
+HISTORY_MAXLEN = int(CONFIG["general"].get("history_maxlen", 60))
+WINDOW_SECONDS = REFRESH_SECONDS * HISTORY_MAXLEN
+THRESHOLDS = CONFIG["thresholds"]
+SAMPLE_REPLAY_PATH = PROJECT_ROOT / "models" / "sample_replay.csv"
+EVAL_REPORT_PATH = PROJECT_ROOT / CONFIG["ml"]["eval_report_path"]
+
+DATA_MODES = ["Live Host (psutil)", "Simulated / Demo", "CSV Replay"]
+NAV_PAGES = [
+    "🏠  Home",
+    "📡  Real-Time Monitoring",
+    "🚨  Alerts & Logs",
+    "📊  System Metrics",
+    "🧪  Model Performance",
+    "ℹ️  About Project",
+]
+
 
 # ─── Session State Initialization ────────────────────────────────────────────
-def init_session_state():
-    """Initialize all session state variables."""
-    defaults = {
-        "attack_mode":    False,
-        "monitoring":     True,
-        "alert_log":      [],
-        "cpu_history":    deque(maxlen=60),
-        "mem_history":    deque(maxlen=60),
-        "net_history":    deque(maxlen=60),
-        "disk_history":   deque(maxlen=60),
-        "time_history":   deque(maxlen=60),
-        "anomaly_model":  None,
-        "tick":           0,
-        "total_alerts":   0,
-        "critical_count": 0,
-        "warning_count":  0,
-    }
-    for k, v in defaults.items():
-        if k not in st.session_state:
-            st.session_state[k] = v
+def init_session_state() -> None:
+    if "detector" not in st.session_state:
+        st.session_state.detector = DetectionEngine(CONFIG)
+    if "live_collector" not in st.session_state:
+        st.session_state.live_collector = LiveHostCollector(top_processes=10)
+    if "sim_collector" not in st.session_state:
+        st.session_state.sim_collector = SimulationCollector(top_processes=8)
+    if "replay_collector" not in st.session_state:
+        st.session_state.replay_collector = None
+    if "replay_source_name" not in st.session_state:
+        st.session_state.replay_source_name = ""
+    if "data_mode" not in st.session_state:
+        st.session_state.data_mode = "Live Host (psutil)"
+    if "attack_mode" not in st.session_state:
+        st.session_state.attack_mode = False
+    if "tick" not in st.session_state:
+        st.session_state.tick = 0
+    if "last_metrics" not in st.session_state:
+        st.session_state.last_metrics = None
+    if "last_new_alerts" not in st.session_state:
+        st.session_state.last_new_alerts = []
+    if "last_suppressed_count" not in st.session_state:
+        st.session_state.last_suppressed_count = 0
+    if "history_rows" not in st.session_state:
+        st.session_state.history_rows = []
+
 
 init_session_state()
 
-# ─── Data Simulation ──────────────────────────────────────────────────────────
-PROCESS_NAMES = [
-    "systemd", "kworker", "sshd", "nginx", "python3",
-    "bash",    "mysqld",  "crond","rsyslog","dockerd",
-    "apache2", "perl",    "nc",   "nmap",  "curl",
-]
 
-def simulate_system_metrics(attack_mode: bool) -> dict:
-    """
-    Generate synthetic kernel-level metrics.
-    In attack mode, inject abnormal spikes to simulate intrusion.
-    """
-    now = datetime.now()
+# ─── Telemetry Tick Processing ───────────────────────────────────────────────
+def _get_active_collector(data_mode: str):
+    if data_mode == "Live Host (psutil)":
+        return st.session_state.live_collector
+    if data_mode == "CSV Replay":
+        if st.session_state.replay_collector is not None:
+            return st.session_state.replay_collector
+        if SAMPLE_REPLAY_PATH.exists():
+            st.session_state.replay_collector = CSVReplayCollector.from_path(SAMPLE_REPLAY_PATH)
+            st.session_state.replay_source_name = SAMPLE_REPLAY_PATH.name
+            return st.session_state.replay_collector
+    return st.session_state.sim_collector
 
-    if attack_mode:
-        # Simulate a burst attack pattern
-        phase = (st.session_state.tick % 20) / 20.0
-        spike = abs(np.sin(phase * np.pi)) * 60
 
-        cpu    = min(100, np.random.normal(55, 8)  + spike)
-        mem    = min(100, np.random.normal(70, 6)  + spike * 0.6)
-        net_rx = np.random.normal(400, 50) + spike * 15
-        net_tx = np.random.normal(200, 30) + spike * 10
-        disk   = np.random.normal(80, 10)  + spike * 0.4
-        proc_count = int(np.random.normal(120, 10) + spike * 0.5)
-    else:
-        cpu    = max(0, np.random.normal(35, 8))
-        mem    = max(0, np.random.normal(55, 5))
-        net_rx = max(0, np.random.normal(150, 30))
-        net_tx = max(0, np.random.normal(80,  20))
-        disk   = max(0, np.random.normal(40,  8))
-        proc_count = int(np.random.normal(95, 5))
+def run_telemetry_tick() -> tuple[dict[str, Any], list[dict[str, Any]], int]:
+    """Collect one sample, detect anomalies, apply cooldown dedup, and persist to SQLite."""
+    data_mode = st.session_state.data_mode
+    collector = _get_active_collector(data_mode)
+    metrics = collector.collect(
+        attack_mode=st.session_state.attack_mode,
+        tick=st.session_state.tick,
+    )
+    st.session_state.tick += 1
 
-    # Simulate active processes with CPU/MEM usage
-    processes = []
-    suspicious_procs = ["nc", "nmap", "perl"] if attack_mode else []
-    active_procs = random.sample(PROCESS_NAMES, k=min(8, len(PROCESS_NAMES)))
-    if attack_mode and suspicious_procs:
-        active_procs[:2] = random.sample(suspicious_procs, k=min(2, len(suspicious_procs)))
+    detector: DetectionEngine = st.session_state.detector
+    raw_alerts = detector.detect(metrics)
+    emitted: list[dict[str, Any]] = []
+    suppressed = 0
 
-    for p in active_procs:
-        is_sus = p in ["nc", "nmap", "perl"]
-        processes.append({
-            "process":    p,
-            "pid":        random.randint(1000, 9999),
-            "cpu_%":      round(random.uniform(20, 85) if is_sus else random.uniform(0.1, 15), 2),
-            "mem_%":      round(random.uniform(5,  30) if is_sus else random.uniform(0.1, 8),  2),
-            "status":     "⚠ SUSPICIOUS" if is_sus else "running",
-            "user":       "root" if is_sus else random.choice(["www-data","daemon","nobody","ubuntu"]),
-        })
-
-    return {
-        "timestamp":   now,
-        "cpu":         round(float(cpu), 2),
-        "memory":      round(float(mem), 2),
-        "net_rx":      round(float(net_rx), 2),
-        "net_tx":      round(float(net_tx), 2),
-        "disk":        round(float(disk), 2),
-        "proc_count":  proc_count,
-        "processes":   processes,
-        "uptime":      f"{random.randint(0,23):02d}:{random.randint(0,59):02d}:{random.randint(0,59):02d}",
-    }
-
-# ─── Anomaly Detection ────────────────────────────────────────────────────────
-THRESHOLDS = {
-    "cpu":    {"warning": 75,  "critical": 90},
-    "memory": {"warning": 80,  "critical": 92},
-    "net_rx": {"warning": 500, "critical": 800},
-    "disk":   {"warning": 85,  "critical": 95},
-}
-
-def get_isolation_forest():
-    """Lazy-initialize Isolation Forest trained on normal data."""
-    if st.session_state.anomaly_model is None:
-        X_train = np.column_stack([
-            np.random.normal(35, 8,  500),
-            np.random.normal(55, 5,  500),
-            np.random.normal(150, 30, 500),
-            np.random.normal(40, 8,  500),
-        ])
-        model = IsolationForest(contamination=0.05, random_state=42)
-        model.fit(X_train)
-        st.session_state.anomaly_model = model
-    return st.session_state.anomaly_model
-
-def detect_anomalies(metrics: dict) -> list:
-    """
-    Run threshold-based and ML-based anomaly detection.
-    Returns a list of alert dicts.
-    """
-    alerts = []
-    ts = metrics["timestamp"].strftime("%H:%M:%S")
-
-    # ── Threshold checks ──
-    for key, limits in THRESHOLDS.items():
-        val = metrics[key]
-        if val >= limits["critical"]:
-            alerts.append({
-                "time":     ts,
-                "level":    "CRITICAL",
-                "metric":   key.upper(),
-                "value":    val,
-                "message":  f"{key.upper()} at {val:.1f}% — critical threshold exceeded!",
-                "rule":     "threshold",
-            })
-        elif val >= limits["warning"]:
-            alerts.append({
-                "time":     ts,
-                "level":    "WARNING",
-                "metric":   key.upper(),
-                "value":    val,
-                "message":  f"{key.upper()} at {val:.1f}% — elevated activity detected.",
-                "rule":     "threshold",
-            })
-
-    # ── Process-based checks ──
-    for proc in metrics["processes"]:
-        if proc["status"] == "⚠ SUSPICIOUS":
-            alerts.append({
-                "time":    ts,
-                "level":   "CRITICAL",
-                "metric":  "PROCESS",
-                "value":   proc["cpu_%"],
-                "message": f"Suspicious process '{proc['process']}' (PID {proc['pid']}) running as {proc['user']}!",
-                "rule":    "process-watch",
-            })
-
-    # ── ML-based Isolation Forest ──
-    model = get_isolation_forest()
-    X = np.array([[metrics["cpu"], metrics["memory"], metrics["net_rx"], metrics["disk"]]])
-    score = model.decision_function(X)[0]
-    pred  = model.predict(X)[0]
-    if pred == -1:
-        alerts.append({
-            "time":    ts,
-            "level":   "WARNING",
-            "metric":  "ML-DETECT",
-            "value":   round(score, 4),
-            "message": f"Isolation Forest flagged abnormal system behavior (score={score:.4f})",
-            "rule":    "ml-isolation-forest",
-        })
-
-    return alerts
-
-def log_alerts(alerts: list):
-    """Append new alerts to the session log."""
-    for a in alerts:
-        st.session_state.alert_log.append(a)
-        st.session_state.total_alerts += 1
-        if a["level"] == "CRITICAL":
-            st.session_state.critical_count += 1
+    for alert in raw_alerts:
+        dedup_key = alert["dedup_key"]
+        # Always emit INFO alerts once per key inside cooldown
+        should_emit, existing_id = detector.deduplicator.check(dedup_key)
+        if should_emit:
+            alert_id = STORAGE.insert_alert(alert)
+            detector.deduplicator.register(dedup_key, alert_id)
+            alert["id"] = alert_id
+            alert["repeat_count"] = 1
+            emitted.append(alert)
         else:
-            st.session_state.warning_count += 1
-    # Keep last 200 logs
-    if len(st.session_state.alert_log) > 200:
-        st.session_state.alert_log = st.session_state.alert_log[-200:]
+            suppressed += 1
+            if existing_id is not None:
+                STORAGE.increment_repeat(existing_id, alert["time"], alert["value"])
 
-# ─── Helper: history deques → DataFrame ──────────────────────────────────────
-def history_to_df() -> pd.DataFrame:
-    times = list(st.session_state.time_history)
-    if not times:
-        return pd.DataFrame()
-    return pd.DataFrame({
-        "Time":    times,
-        "CPU %":   list(st.session_state.cpu_history),
-        "Mem %":   list(st.session_state.mem_history),
-        "Net RX":  list(st.session_state.net_history),
-        "Disk %":  list(st.session_state.disk_history),
+    STORAGE.insert_snapshot(metrics)
+
+    st.session_state.history_rows.append({
+        "Time": metrics["timestamp"].strftime("%H:%M:%S"),
+        "CPU %": metrics["cpu"],
+        "Mem %": metrics["memory"],
+        "Net RX": metrics["net_rx"],
+        "Net TX": metrics["net_tx"],
+        "Disk %": metrics["disk"],
     })
+    if len(st.session_state.history_rows) > HISTORY_MAXLEN:
+        st.session_state.history_rows = st.session_state.history_rows[-HISTORY_MAXLEN:]
+
+    st.session_state.last_metrics = metrics
+    st.session_state.last_new_alerts = emitted
+    st.session_state.last_suppressed_count = suppressed
+    return metrics, emitted, suppressed
+
+
+def ensure_initial_tick() -> tuple[dict[str, Any], list[dict[str, Any]], int]:
+    if st.session_state.last_metrics is None:
+        return run_telemetry_tick()
+    return (
+        st.session_state.last_metrics,
+        st.session_state.last_new_alerts,
+        st.session_state.last_suppressed_count,
+    )
+
+
+def history_to_df() -> pd.DataFrame:
+    rows = st.session_state.history_rows
+    return pd.DataFrame(rows) if rows else pd.DataFrame()
+
+
+def status_emoji(value: float, limits: dict[str, Any]) -> str:
+    state = DetectionEngine.metric_status(value, limits)
+    if state == "CRITICAL":
+        return "🔴"
+    if state == "WARNING":
+        return "🟡"
+    return "🟢"
+
+
+def alert_css_class(level: str) -> str:
+    if level == "CRITICAL":
+        return "alert-critical"
+    if level == "INFO":
+        return "alert-info"
+    return "alert-warning"
+
+
+def render_alert_card(alert: dict[str, Any]) -> str:
+    cls = alert_css_class(alert["level"])
+    ts = html.escape(str(alert.get("time", "")))
+    lvl = html.escape(str(alert.get("level", "")))
+    rule = html.escape(str(alert.get("rule", "")).upper())
+    msg = html.escape(str(alert.get("message", "")))
+    repeat_cnt = int(alert.get("repeat_count", 1))
+    repeat_html = f'<span class="repeat-chip">×{repeat_cnt}</span>' if repeat_cnt > 1 else ""
+    sim_html = '<span class="repeat-chip">SIM</span>' if alert.get("simulated") else ""
+    return (
+        f'<div class="{cls}">'
+        f'<span style="opacity:0.65">[{ts}]</span>  '
+        f'<b>[{lvl}]</b>  '
+        f'<span style="opacity:0.75">[{rule}]</span>  '
+        f'{msg}{sim_html}{repeat_html}'
+        f'</div>'
+    )
+
+
+def load_eval_report() -> dict[str, Any] | None:
+    if not EVAL_REPORT_PATH.exists():
+        return None
+    try:
+        return json.loads(EVAL_REPORT_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _calibration_badge(metrics: dict[str, Any]) -> str:
+    if metrics.get("source_mode") != "Live Host (psutil)":
+        return ""
+    det: DetectionEngine = st.session_state.detector
+    if det.is_live_calibrated:
+        return '<span class="badge-sim">ML BASELINE READY</span>'
+    done, total = det.calibration_progress
+    return f'<span class="badge-calibrating">CALIBRATING {done}/{total}</span>'
+
+
+def _mode_badges(metrics: dict[str, Any]) -> str:
+    src = metrics.get("source_mode", "Unknown")
+    if st.session_state.attack_mode:
+        primary = '<span class="badge-attack">⚠ ATTACK SIM ACTIVE</span>'
+    elif src == "Live Host (psutil)":
+        primary = '<span class="badge-live">● LIVE HOST</span>'
+    elif src == "CSV Replay":
+        primary = '<span class="badge-live">● CSV REPLAY</span>'
+    else:
+        primary = '<span class="badge-online">● NORMAL (SIM)</span>'
+    return primary + _calibration_badge(metrics)
+
 
 # ─── Sidebar ──────────────────────────────────────────────────────────────────
 with st.sidebar:
@@ -418,8 +460,8 @@ with st.sidebar:
             🛡️ KIDS
         </div>
         <div style='font-family:Share Tech Mono,monospace; font-size:0.65rem;
-                    color:#5a7a9a; letter-spacing:2px; margin-top:4px;'>
-            KERNEL INTRUSION DETECTION
+                    color:#7a9ab8; letter-spacing:2px; margin-top:4px;'>
+            HOST &amp; KERNEL INTRUSION DETECTION
         </div>
     </div>
     <hr style='border-color:#1a3050; margin:8px 0 16px;'>
@@ -427,116 +469,157 @@ with st.sidebar:
 
     page = st.selectbox(
         "NAVIGATION",
-        ["🏠  Home", "📡  Real-Time Monitoring", "🚨  Alerts & Logs",
-         "📊  System Metrics", "ℹ️  About Project"],
+        NAV_PAGES,
         label_visibility="collapsed",
     )
 
     st.markdown("<hr style='border-color:#1a3050; margin:16px 0;'>", unsafe_allow_html=True)
 
-    # ── Attack Mode toggle ──
-    attack_mode = st.toggle("⚡ Attack Simulation Mode",
-                            value=st.session_state.attack_mode)
+    # ── Data source selector ──
+    selected_mode = st.selectbox(
+        "Telemetry Source",
+        DATA_MODES,
+        index=DATA_MODES.index(st.session_state.data_mode),
+    )
+    if selected_mode != st.session_state.data_mode:
+        st.session_state.data_mode = selected_mode
+        st.session_state.history_rows = []
+        st.session_state.detector.reset_state()
+        STORAGE.insert_alert({
+            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "level": "INFO",
+            "metric": "SOURCE",
+            "value": 0.0,
+            "message": f"Telemetry source switched to '{selected_mode}'.",
+            "rule": "system-info",
+            "source_mode": selected_mode,
+            "dedup_key": f"system:mode:{selected_mode}",
+            "simulated": False,
+        })
+        run_telemetry_tick()
+
+    if st.session_state.data_mode == "CSV Replay":
+        uploaded = st.file_uploader("Upload Replay CSV (optional)", type=["csv"])
+        if uploaded is not None:
+            try:
+                replay_df = pd.read_csv(uploaded)
+                st.session_state.replay_collector = CSVReplayCollector(replay_df)
+                st.session_state.replay_source_name = uploaded.name
+                st.caption(f"Loaded {uploaded.name} ({len(replay_df)} rows)")
+            except Exception as exc:
+                st.error(f"Invalid CSV: {exc}")
+        elif SAMPLE_REPLAY_PATH.exists():
+            st.caption(f"Using built-in `{SAMPLE_REPLAY_PATH.name}`")
+        else:
+            st.warning("No replay CSV found — run `python3 train_model.py` or upload one.")
+
+    # ── Attack Simulation toggle (preserved across all modes) ──
+    attack_mode = st.toggle(
+        "⚡ Attack Simulation Mode",
+        value=st.session_state.attack_mode,
+        help="Overlays synthetic intrusion spikes and suspicious processes for safe demos.",
+    )
     st.session_state.attack_mode = attack_mode
 
     if attack_mode:
         st.markdown('<div class="badge-attack">⚠ ATTACK ACTIVE</div>', unsafe_allow_html=True)
     else:
-        st.markdown('<div class="badge-online">● NORMAL</div>', unsafe_allow_html=True)
+        badge_cls = "badge-live" if st.session_state.data_mode != "Simulated / Demo" else "badge-online"
+        label = "● LIVE NORMAL" if st.session_state.data_mode == "Live Host (psutil)" else "● NORMAL"
+        st.markdown(f'<div class="{badge_cls}">{label}</div>', unsafe_allow_html=True)
 
     st.markdown("<br>", unsafe_allow_html=True)
 
-    # ── Refresh control ──
-    auto_refresh = st.toggle("Auto Refresh (3s)", value=True)
-    if st.button("🔄  Manual Refresh"):
+    # ── Refresh controls ──
+    auto_refresh = st.toggle(f"Auto Refresh ({REFRESH_SECONDS}s)", value=True)
+    col_r1, col_r2 = st.columns(2)
+    if col_r1.button("🔄 Refresh"):
+        run_telemetry_tick()
         st.rerun()
+    if st.session_state.data_mode == "Live Host (psutil)":
+        if col_r2.button("🎯 Recalibrate"):
+            st.session_state.detector.reset_live_calibration()
+            st.toast("Live host ML baseline reset — recalibrating.")
+            st.rerun()
 
     st.markdown("<hr style='border-color:#1a3050; margin:16px 0;'>", unsafe_allow_html=True)
 
-    # ── Quick stats ──
+    # ── Persistent DB stats ──
     st.markdown("""
     <div style='font-family:Rajdhani,sans-serif; font-size:0.75rem;
-                letter-spacing:2px; color:#5a7a9a; margin-bottom:10px;'>
-        SESSION STATS
+                letter-spacing:2px; color:#7a9ab8; margin-bottom:10px;'>
+        STORED ALERTS (SQLITE)
     </div>
     """, unsafe_allow_html=True)
+    counts = STORAGE.get_alert_counts()
     col_a, col_b = st.columns(2)
-    col_a.metric("Alerts",   st.session_state.total_alerts)
-    col_b.metric("Critical", st.session_state.critical_count)
+    col_a.metric("Alerts", counts["TOTAL"])
+    col_b.metric("Critical", counts["CRITICAL"])
 
     st.markdown("<br>", unsafe_allow_html=True)
-    if st.button("🗑️  Clear Logs"):
-        st.session_state.alert_log      = []
-        st.session_state.total_alerts   = 0
-        st.session_state.critical_count = 0
-        st.session_state.warning_count  = 0
+    if st.button("🗑️  Clear Alert DB"):
+        STORAGE.clear_alerts()
+        st.session_state.detector.deduplicator.reset()
+        st.session_state.last_new_alerts = []
         st.rerun()
 
-# ─── Fetch & store metrics every tick ─────────────────────────────────────────
-metrics = simulate_system_metrics(st.session_state.attack_mode)
-st.session_state.cpu_history.append(metrics["cpu"])
-st.session_state.mem_history.append(metrics["memory"])
-st.session_state.net_history.append(metrics["net_rx"])
-st.session_state.disk_history.append(metrics["disk"])
-st.session_state.time_history.append(metrics["timestamp"].strftime("%H:%M:%S"))
-st.session_state.tick += 1
 
-# Detect & log anomalies
-new_alerts = detect_anomalies(metrics)
-if new_alerts:
-    log_alerts(new_alerts)
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# PAGE: HOME
-# ═══════════════════════════════════════════════════════════════════════════════
-if "Home" in page:
+# ─── Page Renderers ──────────────────────────────────────────────────────────
+def render_home(metrics: dict[str, Any]) -> None:
     st.markdown("""
-    <div style='padding:32px 0 24px; text-align:center;'>
+    <div style='padding:26px 0 20px; text-align:center;'>
         <div style='font-family:Rajdhani,sans-serif; font-size:3rem; font-weight:700;
                     letter-spacing:6px; color:#00d4ff; text-shadow: 0 0 30px rgba(0,212,255,0.5);'>
             KIDS
         </div>
         <div style='font-family:Share Tech Mono,monospace; font-size:0.9rem;
-                    color:#5a7a9a; letter-spacing:3px; margin-top:8px;'>
-            KERNEL-LEVEL INTRUSION DETECTION SYSTEM
+                    color:#7a9ab8; letter-spacing:3px; margin-top:8px;'>
+            HOST &amp; KERNEL-LEVEL INTRUSION DETECTION SYSTEM
         </div>
     </div>
     """, unsafe_allow_html=True)
 
-    # ── Mode banner ──
     if st.session_state.attack_mode:
         st.markdown("""
         <div style='background:rgba(255,51,85,0.15); border:1px solid #ff3355;
                     border-radius:6px; padding:14px 20px; text-align:center;
                     font-family:Share Tech Mono,monospace; color:#ff3355;
                     font-size:0.9rem; letter-spacing:2px; animation:pulse-red 1s infinite;'>
-            ⚠  ATTACK SIMULATION MODE ACTIVE — ANOMALOUS TRAFFIC BEING GENERATED  ⚠
+            ⚠  ATTACK SIMULATION MODE ACTIVE — SYNTHETIC INTRUSION OVERLAY ENABLED  ⚠
         </div>
         """, unsafe_allow_html=True)
     else:
-        st.markdown("""
+        src = html.escape(metrics["source_mode"].upper())
+        st.markdown(f"""
         <div style='background:rgba(0,255,136,0.08); border:1px solid #00ff88;
                     border-radius:6px; padding:14px 20px; text-align:center;
                     font-family:Share Tech Mono,monospace; color:#00ff88;
                     font-size:0.9rem; letter-spacing:2px;'>
-            ● SYSTEM NORMAL — ALL MONITORS ACTIVE
+            ● SYSTEM NORMAL — MONITORING VIA {src}
         </div>
         """, unsafe_allow_html=True)
 
     st.markdown("<br>", unsafe_allow_html=True)
 
-    # ── Live quick metrics ──
     c1, c2, c3, c4, c5 = st.columns(5)
-    cpu_delta = round(metrics["cpu"] - 35, 1)
-    c1.metric("CPU Usage",     f"{metrics['cpu']:.1f}%",    f"{cpu_delta:+.1f}%")
-    c2.metric("Memory",        f"{metrics['memory']:.1f}%", None)
-    c3.metric("Net RX (KB/s)", f"{metrics['net_rx']:.0f}",  None)
-    c4.metric("Disk I/O",      f"{metrics['disk']:.1f}%",   None)
-    c5.metric("Processes",     metrics["proc_count"],        None)
+    cpu_delta = None
+    if len(st.session_state.history_rows) >= 2:
+        prev_cpu = st.session_state.history_rows[-2]["CPU %"]
+        cpu_delta = f"{metrics['cpu'] - prev_cpu:+.1f}%"
+    c1.metric("CPU Usage", f"{metrics['cpu']:.1f}%", cpu_delta)
+    c2.metric("Memory", f"{metrics['memory']:.1f}%")
+    c3.metric("Net RX (KB/s)", f"{metrics['net_rx']:.1f}")
+    c4.metric("Disk Usage", f"{metrics['disk']:.1f}%")
+    c5.metric("Processes", metrics["proc_count"])
+
+    if metrics.get("source_mode") == "Live Host (psutil)":
+        st.caption(
+            f"Collector self-overhead: {metrics['overhead_cpu_%']:.1f}% CPU · "
+            f"{metrics['overhead_mem_mb']:.1f} MB RSS · Uptime: {metrics['uptime']}"
+        )
 
     st.markdown("<br>", unsafe_allow_html=True)
 
-    # ── Overview cards ──
     col1, col2, col3 = st.columns(3)
     with col1:
         st.markdown("""
@@ -545,10 +628,10 @@ if "Home" in page:
                         color:#00d4ff; letter-spacing:2px; margin-bottom:10px;'>
                 🔍 WHAT IS KIDS?
             </div>
-            <div style='font-family:Exo 2,sans-serif; font-size:0.85rem; color:#8aaccc; line-height:1.7;'>
-                KIDS simulates a kernel-level IDS that monitors system calls,
-                resource usage, and process behaviour to detect intrusions,
-                privilege escalation, and anomalous activity in real time.
+            <div style='font-family:Exo 2,sans-serif; font-size:0.85rem; color:#9db8d4; line-height:1.7;'>
+                KIDS monitors real host telemetry via <b>psutil</b> (with Simulated &amp; CSV Replay
+                modes for repeatable demos), inspecting resource deltas, command lines, and
+                process lineage to detect intrusions and anomalous behavior in real time.
             </div>
         </div>
         """, unsafe_allow_html=True)
@@ -557,15 +640,15 @@ if "Home" in page:
         <div style='background:#0f1c2d; border:1px solid #1a3050; border-radius:8px; padding:20px;'>
             <div style='font-family:Rajdhani,sans-serif; font-size:1.1rem; font-weight:700;
                         color:#00ff88; letter-spacing:2px; margin-bottom:10px;'>
-                ⚙️ DETECTION METHODS
+                ⚙️ DETECTION LAYERS
             </div>
-            <ul style='font-family:Exo 2,sans-serif; font-size:0.85rem; color:#8aaccc;
+            <ul style='font-family:Exo 2,sans-serif; font-size:0.85rem; color:#9db8d4;
                        line-height:1.8; padding-left:18px; margin:0;'>
-                <li>Threshold-based rules</li>
-                <li>ML — Isolation Forest</li>
-                <li>Suspicious process watch</li>
-                <li>Network traffic analysis</li>
-                <li>Disk anomaly detection</li>
+                <li>YAML rule thresholds (single source)</li>
+                <li>Rolling z-score spike detection</li>
+                <li>Process, cmdline regex &amp; lineage rules</li>
+                <li>Isolation Forest (benchmark + live baseline)</li>
+                <li>Cooldown alert deduplication</li>
             </ul>
         </div>
         """, unsafe_allow_html=True)
@@ -576,322 +659,445 @@ if "Home" in page:
                         color:#ffcc00; letter-spacing:2px; margin-bottom:10px;'>
                 📋 TECH STACK
             </div>
-            <ul style='font-family:Share Tech Mono,monospace; font-size:0.78rem; color:#8aaccc;
+            <ul style='font-family:Share Tech Mono,monospace; font-size:0.78rem; color:#9db8d4;
                        line-height:1.9; padding-left:18px; margin:0;'>
-                <li>Python 3.x + Streamlit</li>
-                <li>scikit-learn (IsoForest)</li>
-                <li>Pandas / NumPy</li>
-                <li>Plotly / Altair</li>
+                <li>Python 3.12 + Streamlit 1.x</li>
+                <li>psutil + PyYAML</li>
+                <li>scikit-learn + joblib</li>
+                <li>SQLite + Pandas + NumPy</li>
+                <li>Altair / Streamlit Charts</li>
             </ul>
         </div>
         """, unsafe_allow_html=True)
 
     st.markdown("<br>", unsafe_allow_html=True)
-
-    # ── Architecture diagram (text-based) ──
     st.markdown('<div class="section-header">SYSTEM ARCHITECTURE</div>', unsafe_allow_html=True)
     st.markdown("""
     <div style='background:#0a1526; border:1px solid #1a3050; border-radius:8px; padding:20px;
-                font-family:Share Tech Mono,monospace; font-size:0.78rem; color:#5a7a9a; line-height:2;'>
-    <span style='color:#00d4ff;'>[ KERNEL LAYER ]</span>  →  CPU · MEM · DISK · NET · SYSCALL  →  <span style='color:#00ff88;'>[ DATA COLLECTOR ]</span>
-    <br>
-    <span style='color:#00ff88;'>[ DATA COLLECTOR ]</span>  →  Normalise · Timestamp · Enrich  →  <span style='color:#ffcc00;'>[ ANOMALY ENGINE ]</span>
-    <br>
-    <span style='color:#ffcc00;'>[ ANOMALY ENGINE ]</span>  →  Threshold Rules + Isolation Forest  →  <span style='color:#ff3355;'>[ ALERT MANAGER ]</span>
-    <br>
-    <span style='color:#ff3355;'>[ ALERT MANAGER ]</span>  →  Log · Notify · Visualise  →  <span style='color:#00d4ff;'>[ DASHBOARD UI ]</span>
+                font-family:Share Tech Mono,monospace; font-size:0.78rem; color:#7a9ab8; line-height:2.1;'>
+    <span style='color:#00d4ff;'>[ COLLECTORS ]</span>  →  Live psutil · Simulated · CSV Replay  →  <span style='color:#00ff88;'>[ NORMALIZER ]</span><br>
+    <span style='color:#00ff88;'>[ NORMALIZER ]</span>  →  Clamped % · I/O Deltas · Parent Lookup  →  <span style='color:#ffcc00;'>[ DETECTION ENGINE ]</span><br>
+    <span style='color:#ffcc00;'>[ DETECTION ENGINE ]</span>  →  rules.yaml · Z-Score · Cmdline/Lineage · IsoForest  →  <span style='color:#ff6a00;'>[ DEDUPLICATOR ]</span><br>
+    <span style='color:#ff6a00;'>[ DEDUPLICATOR ]</span>  →  60s Cooldown &amp; Repeat Counter  →  <span style='color:#ff3355;'>[ SQLITE + DASHBOARD UI ]</span>
     </div>
     """, unsafe_allow_html=True)
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# PAGE: REAL-TIME MONITORING
-# ═══════════════════════════════════════════════════════════════════════════════
-elif "Real-Time" in page:
-    st.markdown('<div class="section-header">REAL-TIME KERNEL MONITOR</div>', unsafe_allow_html=True)
+
+def render_realtime(
+    metrics: dict[str, Any],
+    new_alerts: list[dict[str, Any]],
+    suppressed: int,
+) -> None:
+    st.markdown('<div class="section-header">REAL-TIME HOST &amp; KERNEL MONITOR</div>', unsafe_allow_html=True)
 
     mode_col, ts_col = st.columns([2, 3])
     with mode_col:
-        badge = "badge-attack" if st.session_state.attack_mode else "badge-online"
-        label = "⚠ ATTACK MODE" if st.session_state.attack_mode else "● NORMAL"
-        st.markdown(f'<span class="{badge}">{label}</span>', unsafe_allow_html=True)
+        st.markdown(_mode_badges(metrics), unsafe_allow_html=True)
     with ts_col:
-        st.markdown(f'<span class="mono" style="color:#5a7a9a; font-size:0.8rem;">'
-                    f'LAST UPDATE: {metrics["timestamp"].strftime("%Y-%m-%d %H:%M:%S")}'
-                    f' | UPTIME: {metrics["uptime"]}</span>', unsafe_allow_html=True)
+        extra = ""
+        if metrics.get("source_mode") == "CSV Replay":
+            extra = f" | ROW {metrics.get('replay_row', 0)}/{metrics.get('replay_total', 0)}"
+        st.markdown(
+            f'<span class="mono" style="color:#7a9ab8; font-size:0.8rem;">'
+            f'LAST UPDATE: {metrics["timestamp"].strftime("%Y-%m-%d %H:%M:%S")}'
+            f' | UPTIME: {metrics["uptime"]}{extra}</span>',
+            unsafe_allow_html=True,
+        )
 
     st.markdown("<br>", unsafe_allow_html=True)
 
-    # ── Live metrics ──
-    c1, c2, c3, c4 = st.columns(4)
-    def color_val(v, warn, crit):
-        if v >= crit:   return "🔴"
-        elif v >= warn: return "🟡"
-        else:           return "🟢"
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.metric(f"{status_emoji(metrics['cpu'], THRESHOLDS['cpu'])} CPU", f"{metrics['cpu']:.1f}%")
+    c2.metric(f"{status_emoji(metrics['memory'], THRESHOLDS['memory'])} MEM", f"{metrics['memory']:.1f}%")
+    c3.metric(f"{status_emoji(metrics['net_rx'], THRESHOLDS['net_rx'])} NET RX", f"{metrics['net_rx']:.1f} KB/s")
+    c4.metric(f"{status_emoji(metrics['net_tx'], THRESHOLDS['net_tx'])} NET TX", f"{metrics['net_tx']:.1f} KB/s")
+    c5.metric(f"{status_emoji(metrics['disk'], THRESHOLDS['disk'])} DISK", f"{metrics['disk']:.1f}%")
 
-    c1.metric(f"{color_val(metrics['cpu'],75,90)} CPU",     f"{metrics['cpu']:.1f}%")
-    c2.metric(f"{color_val(metrics['memory'],80,92)} MEM",  f"{metrics['memory']:.1f}%")
-    c3.metric(f"{color_val(metrics['net_rx'],500,800)} NET RX", f"{metrics['net_rx']:.0f} KB/s")
-    c4.metric(f"{color_val(metrics['disk'],85,95)} DISK",   f"{metrics['disk']:.1f}%")
+    if metrics.get("disk_io_available") and metrics.get("disk_read_mb_s") is not None:
+        st.caption(
+            f"Disk Throughput — Read: {metrics['disk_read_mb_s']:.2f} MB/s · "
+            f"Write: {metrics['disk_write_mb_s']:.2f} MB/s"
+        )
+    elif metrics.get("source_mode") == "Live Host (psutil)":
+        st.caption("Disk I/O throughput counters unavailable on this host/sandbox; showing root disk usage %.")
 
     st.markdown("<br>", unsafe_allow_html=True)
 
-    # ── History charts ──
     df = history_to_df()
     if not df.empty:
         df_indexed = df.set_index("Time")
-
-        st.markdown("**CPU & Memory Usage (last 60s)**")
-        st.line_chart(df_indexed[["CPU %", "Mem %"]], height=200, use_container_width=True)
+        st.markdown(f"**CPU & Memory Usage ({len(df)} samples · up to ~{WINDOW_SECONDS}s window)**")
+        st.line_chart(df_indexed[["CPU %", "Mem %"]], height=200, width="stretch")
 
         col_l, col_r = st.columns(2)
         with col_l:
-            st.markdown("**Network RX (KB/s)**")
-            st.line_chart(df_indexed[["Net RX"]], height=180, use_container_width=True)
+            st.markdown("**Network RX / TX (KB/s)**")
+            st.line_chart(df_indexed[["Net RX", "Net TX"]], height=190, width="stretch")
         with col_r:
-            st.markdown("**Disk I/O (%)**")
-            st.line_chart(df_indexed[["Disk %"]], height=180, use_container_width=True)
+            st.markdown("**Disk Usage (%)**")
+            st.line_chart(df_indexed[["Disk %"]], height=190, width="stretch")
 
     st.markdown("<br>", unsafe_allow_html=True)
-
-    # ── Process table ──
     st.markdown('<div class="section-header">PROCESS MONITOR</div>', unsafe_allow_html=True)
     proc_df = pd.DataFrame(metrics["processes"])
-    st.dataframe(
-        proc_df,
-        use_container_width=True,
-        hide_index=True,
-        column_config={
-            "cpu_%": st.column_config.ProgressColumn("CPU %",  min_value=0, max_value=100),
-            "mem_%": st.column_config.ProgressColumn("MEM %",  min_value=0, max_value=100),
-        }
+    if not proc_df.empty:
+        cols_order = [
+            c for c in ["process", "pid", "parent", "user", "cpu_%", "mem_%", "status", "cmdline"]
+            if c in proc_df.columns
+        ]
+        st.dataframe(
+            proc_df[cols_order],
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "cpu_%": st.column_config.ProgressColumn("CPU %", min_value=0, max_value=100),
+                "mem_%": st.column_config.ProgressColumn("MEM %", min_value=0, max_value=100),
+            },
+        )
+        st.markdown("**Top Process CPU Usage**")
+        proc_chart = pd.DataFrame({
+            "Process": [f"{p['process']} ({p['pid']})" for p in metrics["processes"]],
+            "CPU %": [p["cpu_%"] for p in metrics["processes"]],
+        }).set_index("Process")
+        st.bar_chart(proc_chart, height=200, width="stretch")
+
+    # Latest tick alerts + cooldown summary
+    st.markdown("<br>", unsafe_allow_html=True)
+    st.markdown('<div class="section-header">ANOMALIES DETECTED THIS TICK</div>', unsafe_allow_html=True)
+    if new_alerts:
+        for alert in new_alerts:
+            st.markdown(render_alert_card(alert), unsafe_allow_html=True)
+    elif suppressed > 0:
+        st.markdown(
+            f'<div class="alert-info">{suppressed} duplicate alert(s) suppressed by cooldown '
+            f'({CONFIG["general"]["alert_cooldown_seconds"]}s window); repeat counts updated in SQLite.</div>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            '<div class="alert-info">No anomalies detected on this tick.</div>',
+            unsafe_allow_html=True,
+        )
+
+
+def render_alerts() -> None:
+    st.markdown('<div class="section-header">ALERTS &amp; INTRUSION LOG (SQLITE)</div>', unsafe_allow_html=True)
+
+    counts = STORAGE.get_alert_counts()
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Total Stored", counts["TOTAL"])
+    c2.metric("Critical", counts["CRITICAL"])
+    c3.metric("Warnings", counts["WARNING"])
+    c4.metric("Info Events", counts["INFO"])
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    fc1, fc2, fc3, fc4 = st.columns(4)
+    with fc1:
+        level_filter = st.selectbox("Level", ["ALL", "CRITICAL", "WARNING", "INFO"])
+    with fc2:
+        rule_filter = st.selectbox(
+            "Rule",
+            [
+                "ALL",
+                "threshold",
+                "zscore-spike",
+                "process-watch",
+                "cmdline-pattern",
+                "process-lineage",
+                "ml-isolation-forest",
+                "system-info",
+            ],
+        )
+    with fc3:
+        window_choice = st.selectbox("Time Window", ["All Time", "Last 15 min", "Last 1 hour", "Last 24 hours"])
+    with fc4:
+        pid_text = st.text_input("Filter PID (optional)", value="", placeholder="e.g. 1234")
+
+    search_text = st.text_input("Search message / metric / source", value="", placeholder="e.g. nmap, CPU, reverse shell")
+
+    since_str: str | None = None
+    now = datetime.now()
+    if window_choice == "Last 15 min":
+        since_str = (now - timedelta(minutes=15)).strftime("%Y-%m-%d %H:%M:%S")
+    elif window_choice == "Last 1 hour":
+        since_str = (now - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+    elif window_choice == "Last 24 hours":
+        since_str = (now - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
+
+    pid_filter: int | None = None
+    if pid_text.strip():
+        if pid_text.strip().isdigit():
+            pid_filter = int(pid_text.strip())
+        else:
+            st.warning("PID filter must be a numeric process ID.")
+
+    filtered = STORAGE.query_alerts(
+        level=level_filter,
+        rule=rule_filter,
+        search=search_text,
+        pid=pid_filter,
+        since=since_str,
+        limit=100,
     )
 
-    # ── Bar chart of process CPU ──
-    st.markdown("**Process CPU Usage**")
-    proc_chart = pd.DataFrame({
-        "Process": [p["process"] for p in metrics["processes"]],
-        "CPU %":   [p["cpu_%"]   for p in metrics["processes"]],
-    }).set_index("Process")
-    st.bar_chart(proc_chart, height=200, use_container_width=True)
-
-    # ── Latest alerts from this tick ──
-    if new_alerts:
-        st.markdown("<br>", unsafe_allow_html=True)
-        st.markdown('<div class="section-header">ANOMALIES DETECTED THIS TICK</div>',
-                    unsafe_allow_html=True)
-        for a in new_alerts:
-            cls = "alert-critical" if a["level"] == "CRITICAL" else "alert-warning"
-            st.markdown(
-                f'<div class="{cls}">'
-                f'[{a["time"]}] [{a["level"]}] [{a["rule"].upper()}]  {a["message"]}'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# PAGE: ALERTS & LOGS
-# ═══════════════════════════════════════════════════════════════════════════════
-elif "Alerts" in page:
-    st.markdown('<div class="section-header">ALERTS & INTRUSION LOG</div>',
-                unsafe_allow_html=True)
-
-    # ── Summary metrics ──
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Total Alerts",    st.session_state.total_alerts)
-    c2.metric("Critical Alerts", st.session_state.critical_count)
-    c3.metric("Warnings",        st.session_state.warning_count)
-
-    st.markdown("<br>", unsafe_allow_html=True)
-
-    # ── Filter controls ──
-    fc1, fc2 = st.columns(2)
-    with fc1:
-        level_filter = st.selectbox("Filter by Level",
-                                    ["ALL", "CRITICAL", "WARNING", "INFO"])
-    with fc2:
-        rule_filter = st.selectbox("Filter by Rule",
-                                   ["ALL", "threshold", "process-watch",
-                                    "ml-isolation-forest"])
-
-    # ── Log display ──
-    log = list(reversed(st.session_state.alert_log))  # newest first
-    if level_filter != "ALL":
-        log = [a for a in log if a["level"] == level_filter]
-    if rule_filter != "ALL":
-        log = [a for a in log if a["rule"] == rule_filter]
-
-    if not log:
-        st.markdown("""
-        <div class="alert-info">
-            No alerts match the current filter. System appears normal.
-        </div>
-        """, unsafe_allow_html=True)
+    if not filtered:
+        st.markdown(
+            '<div class="alert-info">No stored alerts match the current filters.</div>',
+            unsafe_allow_html=True,
+        )
     else:
-        # Scrollable alert list (last 50 shown)
-        for a in log[:50]:
-            cls = "alert-critical" if a["level"] == "CRITICAL" else "alert-warning"
-            st.markdown(
-                f'<div class="{cls}">'
-                f'<span style="opacity:0.6">[{a["time"]}]</span>  '
-                f'<b>[{a["level"]}]</b>  '
-                f'<span style="opacity:0.7">[{a["rule"].upper()}]</span>  '
-                f'{a["message"]}'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
+        st.caption(f"Showing up to 100 most recent matching alerts ({len(filtered)} displayed).")
+        for alert in filtered:
+            st.markdown(render_alert_card(alert), unsafe_allow_html=True)
 
     st.markdown("<br>", unsafe_allow_html=True)
-
-    # ── Download CSV ──
-    if st.session_state.alert_log:
-        log_df = pd.DataFrame(st.session_state.alert_log)
-        csv = log_df.to_csv(index=False).encode("utf-8")
+    export_df = STORAGE.export_alerts_df(
+        level=level_filter,
+        rule=rule_filter,
+        search=search_text,
+        pid=pid_filter,
+        since=since_str,
+    )
+    if not export_df.empty:
+        csv_bytes = export_df.to_csv(index=False).encode("utf-8")
         st.download_button(
-            label="⬇  Download Full Log as CSV",
-            data=csv,
+            label=f"⬇  Download Full Filtered Log as CSV ({len(export_df)} rows)",
+            data=csv_bytes,
             file_name=f"kids_alert_log_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
             mime="text/csv",
         )
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# PAGE: SYSTEM METRICS
-# ═══════════════════════════════════════════════════════════════════════════════
-elif "System Metrics" in page:
-    st.markdown('<div class="section-header">SYSTEM METRICS DASHBOARD</div>',
-                unsafe_allow_html=True)
 
-    # ── Current snapshot ──
+def render_system_metrics(metrics: dict[str, Any]) -> None:
+    st.markdown('<div class="section-header">SYSTEM METRICS DASHBOARD</div>', unsafe_allow_html=True)
+
     st.markdown("#### Current Snapshot")
-    snap_data = {
-        "Metric":    ["CPU Usage", "Memory", "Net RX", "Net TX", "Disk I/O", "Processes"],
-        "Value":     [f"{metrics['cpu']:.1f}%", f"{metrics['memory']:.1f}%",
-                      f"{metrics['net_rx']:.1f} KB/s", f"{metrics['net_tx']:.1f} KB/s",
-                      f"{metrics['disk']:.1f}%", str(metrics['proc_count'])],
-        "Status":    [
-            "🔴 CRITICAL" if metrics["cpu"]    >= 90 else ("🟡 WARNING" if metrics["cpu"]    >= 75 else "🟢 OK"),
-            "🔴 CRITICAL" if metrics["memory"] >= 92 else ("🟡 WARNING" if metrics["memory"] >= 80 else "🟢 OK"),
-            "🔴 CRITICAL" if metrics["net_rx"] >= 800 else ("🟡 WARNING" if metrics["net_rx"] >= 500 else "🟢 OK"),
-            "🟢 OK",
-            "🔴 CRITICAL" if metrics["disk"]   >= 95 else ("🟡 WARNING" if metrics["disk"]   >= 85 else "🟢 OK"),
-            "🟢 OK",
-        ],
-    }
-    st.dataframe(pd.DataFrame(snap_data), use_container_width=True, hide_index=True)
+    snap_rows = []
+    for key, limits in THRESHOLDS.items():
+        val = float(metrics.get(key, 0.0))
+        unit = limits.get("unit", "")
+        state = DetectionEngine.metric_status(val, limits)
+        icon = {"CRITICAL": "🔴 CRITICAL", "WARNING": "🟡 WARNING", "OK": "🟢 OK"}[state]
+        snap_rows.append({
+            "Metric": limits.get("label", key.upper()),
+            "Value": f"{val:.1f} {unit}",
+            "Status": icon,
+        })
+    snap_rows.append({
+        "Metric": "Processes",
+        "Value": str(metrics["proc_count"]),
+        "Status": "🟢 OK",
+    })
+    st.dataframe(pd.DataFrame(snap_rows), width="stretch", hide_index=True)
 
     st.markdown("<br>", unsafe_allow_html=True)
-
-    # ── Historical trend ──
     df = history_to_df()
     if not df.empty:
         df_indexed = df.set_index("Time")
-        st.markdown("#### All Metrics Trend (60s window)")
-        st.line_chart(df_indexed[["CPU %", "Mem %", "Disk %"]], height=250)
+        st.markdown(f"#### All Metrics Trend ({len(df)} samples · up to ~{WINDOW_SECONDS}s window)")
+        st.line_chart(df_indexed[["CPU %", "Mem %", "Disk %"]], height=250, width="stretch")
 
         st.markdown("<br>", unsafe_allow_html=True)
         col1, col2 = st.columns(2)
         with col1:
             st.markdown("#### Summary Statistics")
-            summary = df[["CPU %", "Mem %", "Net RX", "Disk %"]].describe().round(2)
-            st.dataframe(summary, use_container_width=True)
+            summary = df[["CPU %", "Mem %", "Net RX", "Net TX", "Disk %"]].describe().round(2)
+            st.dataframe(summary, width="stretch")
         with col2:
-            st.markdown("#### Alert Distribution")
-            if st.session_state.alert_log:
-                alert_df = pd.DataFrame(st.session_state.alert_log)
-                dist = alert_df["level"].value_counts().reset_index()
-                dist.columns = ["Level", "Count"]
-                st.bar_chart(dist.set_index("Level"), height=200)
+            st.markdown("#### Alert Distribution (SQLite)")
+            counts = STORAGE.get_alert_counts()
+            if counts["TOTAL"] > 0:
+                dist = pd.DataFrame({
+                    "Level": ["CRITICAL", "WARNING", "INFO"],
+                    "Count": [counts["CRITICAL"], counts["WARNING"], counts["INFO"]],
+                }).set_index("Level")
+                st.bar_chart(dist, height=220, width="stretch")
             else:
-                st.info("No alerts logged yet.")
+                st.info("No alerts stored yet.")
 
-    # ── Thresholds reference ──
     st.markdown("<br>", unsafe_allow_html=True)
-    st.markdown('<div class="section-header">DETECTION THRESHOLDS</div>',
-                unsafe_allow_html=True)
-    thr_data = []
-    for metric, limits in THRESHOLDS.items():
-        thr_data.append({
-            "Metric":          metric.upper(),
-            "Warning Level":   f"{limits['warning']}%  (or KB/s)",
-            "Critical Level":  f"{limits['critical']}%  (or KB/s)",
-            "Current Value":   metrics[metric],
+    st.markdown('<div class="section-header">DETECTION THRESHOLDS (rules.yaml)</div>', unsafe_allow_html=True)
+    thr_rows = []
+    for key, limits in THRESHOLDS.items():
+        unit = limits.get("unit", "")
+        thr_rows.append({
+            "Metric": limits.get("label", key.upper()),
+            "Warning Level": f"{limits['warning']:g} {unit}",
+            "Critical Level": f"{limits['critical']:g} {unit}",
+            "Current Value": f"{metrics.get(key, 0.0):.2f} {unit}",
         })
-    st.dataframe(pd.DataFrame(thr_data), use_container_width=True, hide_index=True)
+    st.dataframe(pd.DataFrame(thr_rows), width="stretch", hide_index=True)
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# PAGE: ABOUT
-# ═══════════════════════════════════════════════════════════════════════════════
-elif "About" in page:
-    st.markdown('<div class="section-header">ABOUT THIS PROJECT</div>',
-                unsafe_allow_html=True)
+
+def render_model_performance() -> None:
+    st.markdown('<div class="section-header">MODEL PERFORMANCE &amp; EVALUATION</div>', unsafe_allow_html=True)
+
+    report = load_eval_report()
+    if report is None:
+        st.warning("No evaluation report found. Run `python3 train_model.py` to generate model artifacts.")
+        return
+
+    src_type = report.get("source_type", "unknown")
+    badge_note = (
+        "EXTERNAL CSV DATASET" if src_type == "external-csv" else "SYNTHETIC BENCHMARK (REPRODUCIBLE)"
+    )
+    alert_cls = "alert-info" if src_type == "external-csv" else "alert-warning"
+    st.markdown(
+        f'<div class="{alert_cls}">'
+        f'<b>[{badge_note}]</b>  Dataset: {html.escape(str(report.get("dataset_name", "")))} · '
+        f'Run at {html.escape(str(report.get("created_at", "")))} · '
+        f'Split: {html.escape(str(report["split"]["strategy"]))}'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+    if src_type != "external-csv":
+        st.caption(
+            "Tip: Evaluate on a real dataset (e.g., BETH / NSL-KDD / UNSW-NB15 mapped to "
+            "`cpu,memory,net_rx,net_tx,disk,label`) with `python3 train_model.py --dataset path/to/data.csv`."
+        )
+
+    st.markdown("<br>", unsafe_allow_html=True)
+    split = report["split"]
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Train Rows", split["train_rows"])
+    c2.metric("Val Rows", split["val_rows"])
+    c3.metric("Test Rows", split["test_rows"])
+    c4.metric("Test Attack Rate", f"{split['test_attack_rate'] * 100:.1f}%")
+
+    st.markdown("<br>", unsafe_allow_html=True)
+    st.markdown("#### Model Comparison (Held-Out Test Split)")
+    rows = []
+    for name, m in report["models"].items():
+        rows.append({
+            "Detector": name,
+            "Precision": m["precision"],
+            "Recall": m["recall"],
+            "F1 Score": m["f1"],
+            "FPR": m["fpr"],
+            "ROC-AUC": m["roc_auc"],
+            "PR-AUC": m["pr_auc"],
+        })
+    comp_df = pd.DataFrame(rows)
+    st.dataframe(comp_df, width="stretch", hide_index=True)
+
+    col_l, col_r = st.columns(2)
+    with col_l:
+        st.markdown("#### ROC Curves")
+        roc_records = []
+        for label, pts in report.get("roc_curves", {}).items():
+            for pt in pts:
+                roc_records.append({"Model": label, "FPR": pt["fpr"], "TPR": pt["tpr"]})
+        if roc_records:
+            roc_df = pd.DataFrame(roc_records)
+            chart = (
+                alt.Chart(roc_df)
+                .mark_line(strokeWidth=2)
+                .encode(
+                    x=alt.X("FPR:Q", title="False Positive Rate", scale=alt.Scale(domain=[0, 1])),
+                    y=alt.Y("TPR:Q", title="True Positive Rate", scale=alt.Scale(domain=[0, 1])),
+                    color=alt.Color("Model:N"),
+                    tooltip=["Model", "FPR", "TPR"],
+                )
+                .properties(height=280)
+                .configure_view(strokeOpacity=0)
+            )
+            st.altair_chart(chart, width="stretch")
+
+    with col_r:
+        st.markdown("#### Confusion Matrices (Test Set)")
+        cm_rows = []
+        for name, m in report["models"].items():
+            cm = m["confusion_matrix"]
+            cm_rows.append({
+                "Detector": name,
+                "TN": cm["tn"],
+                "FP": cm["fp"],
+                "FN": cm["fn"],
+                "TP": cm["tp"],
+            })
+        st.dataframe(pd.DataFrame(cm_rows), width="stretch", hide_index=True)
+
+        st.markdown("#### Dataset Scenario Breakdown")
+        scen_df = pd.DataFrame(
+            list(report.get("scenario_counts", {}).items()),
+            columns=["Scenario", "Samples"],
+        ).set_index("Scenario")
+        st.bar_chart(scen_df, height=180, width="stretch")
+
+
+def render_about() -> None:
+    st.markdown('<div class="section-header">ABOUT THIS PROJECT</div>', unsafe_allow_html=True)
 
     st.markdown("""
     <div style='background:#0f1c2d; border:1px solid #1a3050; border-radius:8px;
-                padding:30px; font-family:Exo 2,sans-serif; color:#8aaccc; line-height:1.8;'>
+                padding:28px; font-family:Exo 2,sans-serif; color:#9db8d4; line-height:1.8;'>
 
     <h3 style='font-family:Rajdhani,sans-serif; color:#00d4ff; letter-spacing:3px;'>
         Project Overview
     </h3>
     <p>
-        <b style='color:#e2eaf5;'>Kernel-Level Intrusion Detection System (KIDS)</b> is a
-        cybersecurity monitoring project that simulates real-time detection of system
-        intrusions, abnormal behaviour, and potential attacks at the kernel level.
-    </p>
-    <p>
-        While actual kernel-level access requires OS-level privileges and kernel modules
-        (like eBPF or loadable kernel modules), this project <b style='color:#00ff88;'>
-        realistically simulates</b> the same data that a real KIDS would collect and analyse.
+        <b style='color:#e2eaf5;'>KIDS (Host &amp; Kernel-Level Intrusion Detection System)</b>
+        is a real-time cybersecurity monitoring dashboard designed for OS/security coursework.
+        It collects <b style='color:#00ff88;'>live host telemetry via psutil</b> and also
+        retains <b style='color:#00d4ff;'>Simulated / Demo</b> and <b style='color:#00d4ff;'>CSV Replay</b>
+        modes for repeatable classroom demos and attack scenario testing.
     </p>
 
-    <h3 style='font-family:Rajdhani,sans-serif; color:#00d4ff; letter-spacing:3px; margin-top:24px;'>
+    <h3 style='font-family:Rajdhani,sans-serif; color:#00d4ff; letter-spacing:3px; margin-top:20px;'>
         Detection Techniques
     </h3>
     <ul>
-        <li><b style='color:#ffcc00;'>Threshold-Based Detection:</b>
-            Rule-based checks on CPU, Memory, Disk, and Network metrics
-            against pre-defined warning and critical thresholds.</li>
-        <li style='margin-top:8px;'><b style='color:#ffcc00;'>Isolation Forest (ML):</b>
-            Unsupervised ML model trained on normal behaviour; flags statistical
-            outliers in real time with contamination factor of 5%.</li>
-        <li style='margin-top:8px;'><b style='color:#ffcc00;'>Process Watchlist:</b>
-            Monitors for suspicious processes (netcat, nmap, perl etc.) often used
-            in post-exploitation or lateral movement.</li>
+        <li><b style='color:#ffcc00;'>Externalized Thresholds (rules.yaml):</b>
+            Single source of truth for CPU, Memory, Network RX/TX, and Disk warning/critical limits
+            with accurate per-metric units.</li>
+        <li><b style='color:#ffcc00;'>Rolling Z-Score Spike Detection:</b>
+            Flags abrupt deviations from the recent host baseline even below static limits.</li>
+        <li><b style='color:#ffcc00;'>Process, Command-Line &amp; Lineage Rules:</b>
+            Inspects watchlisted binaries, regex patterns (reverse shells, port-scan flags, SUID changes),
+            and suspicious parent→child process spawns with allowlist support.</li>
+        <li><b style='color:#ffcc00;'>Isolation Forest (ML):</b>
+            Uses a reproducible offline-trained benchmark model for Simulation/Replay modes and
+            adapts via live baseline calibration on real host traffic.</li>
+        <li><b style='color:#ffcc00;'>Cooldown Deduplication &amp; SQLite Storage:</b>
+            Suppresses repeated noise for the same rule/PID within a configurable window while
+            incrementing repeat counts in persistent SQLite history.</li>
     </ul>
 
-    <h3 style='font-family:Rajdhani,sans-serif; color:#00d4ff; letter-spacing:3px; margin-top:24px;'>
-        Attack Simulation Mode
+    <h3 style='font-family:Rajdhani,sans-serif; color:#00d4ff; letter-spacing:3px; margin-top:20px;'>
+        Honest Scope &amp; Limitations
     </h3>
     <p>
-        Toggle <b style='color:#ff3355;'>Attack Simulation Mode</b> in the sidebar to
-        inject synthetic attack traffic — CPU spikes, network floods, and suspicious
-        processes — mimicking real intrusion scenarios like:
+        True kernel-space telemetry (raw syscall interception) requires privileged Linux hooks
+        such as <b>eBPF</b>, <b>auditd</b>, or loadable kernel modules. This cross-platform build
+        operates in user space using <code>psutil</code> so it runs safely on macOS, Linux, and Windows
+        without root privileges or kernel extensions.
     </p>
-    <ul>
-        <li>DDoS / resource exhaustion attacks</li>
-        <li>Port scanning (nmap)</li>
-        <li>Reverse shell persistence (nc / netcat)</li>
-        <li>Cryptominer hijacking (high CPU)</li>
-    </ul>
 
-    <h3 style='font-family:Rajdhani,sans-serif; color:#00d4ff; letter-spacing:3px; margin-top:24px;'>
+    <h3 style='font-family:Rajdhani,sans-serif; color:#00d4ff; letter-spacing:3px; margin-top:20px;'>
         Technologies Used
     </h3>
     <table style='width:100%; border-collapse:collapse; font-family:Share Tech Mono,monospace;
                   font-size:0.8rem;'>
         <tr style='border-bottom:1px solid #1a3050;'>
-            <td style='padding:8px; color:#5a7a9a;'>FRONTEND</td>
-            <td style='padding:8px; color:#e2eaf5;'>Streamlit 1.x</td>
+            <td style='padding:8px; color:#7a9ab8;'>FRONTEND</td>
+            <td style='padding:8px; color:#e2eaf5;'>Streamlit 1.x + Altair</td>
         </tr>
         <tr style='border-bottom:1px solid #1a3050;'>
-            <td style='padding:8px; color:#5a7a9a;'>ML ENGINE</td>
-            <td style='padding:8px; color:#e2eaf5;'>scikit-learn — IsolationForest</td>
+            <td style='padding:8px; color:#7a9ab8;'>TELEMETRY</td>
+            <td style='padding:8px; color:#e2eaf5;'>psutil + CSV Replay + Synthetic Demo</td>
         </tr>
         <tr style='border-bottom:1px solid #1a3050;'>
-            <td style='padding:8px; color:#5a7a9a;'>DATA</td>
-            <td style='padding:8px; color:#e2eaf5;'>Pandas, NumPy</td>
+            <td style='padding:8px; color:#7a9ab8;'>ML &amp; RULES</td>
+            <td style='padding:8px; color:#e2eaf5;'>scikit-learn (IsolationForest / RandomForest), joblib, PyYAML</td>
+        </tr>
+        <tr style='border-bottom:1px solid #1a3050;'>
+            <td style='padding:8px; color:#7a9ab8;'>PERSISTENCE</td>
+            <td style='padding:8px; color:#e2eaf5;'>SQLite3 + Pandas + NumPy</td>
         </tr>
         <tr>
-            <td style='padding:8px; color:#5a7a9a;'>LANGUAGE</td>
-            <td style='padding:8px; color:#e2eaf5;'>Python 3.9+</td>
+            <td style='padding:8px; color:#7a9ab8;'>TESTING &amp; CI</td>
+            <td style='padding:8px; color:#e2eaf5;'>unittest / pytest + GitHub Actions</td>
         </tr>
     </table>
     </div>
@@ -900,12 +1106,37 @@ elif "About" in page:
     st.markdown("<br>", unsafe_allow_html=True)
     st.markdown("""
     <div style='text-align:center; font-family:Share Tech Mono,monospace;
-                font-size:0.7rem; color:#1a3050; letter-spacing:2px;'>
-        KIDS v1.0.0  ·  KERNEL INTRUSION DETECTION SYSTEM  ·  COLLEGE PROJECT
+                font-size:0.75rem; color:#7a9ab8; letter-spacing:2px;'>
+        KIDS v2.0.0  ·  HOST &amp; KERNEL INTRUSION DETECTION SYSTEM
     </div>
     """, unsafe_allow_html=True)
 
-# ─── Auto-refresh ─────────────────────────────────────────────────────────────
-if auto_refresh:
-    time.sleep(3)
-    st.rerun()
+
+# ─── Non-blocking Live Fragment vs Static Pages ───────────────────────────────
+is_live_page = ("Home" in page) or ("Real-Time" in page) or ("System Metrics" in page)
+
+if is_live_page:
+    interval = REFRESH_SECONDS if auto_refresh else None
+
+    @st.fragment(run_every=interval)
+    def live_dashboard_fragment() -> None:
+        if auto_refresh or st.session_state.last_metrics is None:
+            metrics, new_alerts, suppressed = run_telemetry_tick()
+        else:
+            metrics, new_alerts, suppressed = ensure_initial_tick()
+
+        if "Home" in page:
+            render_home(metrics)
+        elif "Real-Time" in page:
+            render_realtime(metrics, new_alerts, suppressed)
+        elif "System Metrics" in page:
+            render_system_metrics(metrics)
+
+    live_dashboard_fragment()
+
+elif "Alerts" in page:
+    render_alerts()
+elif "Model Performance" in page:
+    render_model_performance()
+elif "About" in page:
+    render_about()
