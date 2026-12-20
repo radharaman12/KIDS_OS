@@ -22,6 +22,7 @@ from typing import Any
 import joblib
 import numpy as np
 import pandas as pd
+import sklearn
 from sklearn.ensemble import IsolationForest, RandomForestClassifier
 from sklearn.metrics import (
     average_precision_score,
@@ -254,6 +255,7 @@ def train_and_evaluate(
             "source_type": source_type,
             "random_state": seed,
             "contamination": contamination,
+            "sklearn_version": sklearn.__version__,
         },
         model_path,
     )

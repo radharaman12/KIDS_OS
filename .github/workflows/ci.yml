@@ -25,5 +25,8 @@ jobs:
       - name: Lint with ruff
         run: ruff check app.py monitor.py detector.py database.py train_model.py load_test.py test_app.py
 
+      - name: Train benchmark model for runner sklearn version
+        run: python train_model.py
+
       - name: Run unit tests
         run: pytest test_app.py -v

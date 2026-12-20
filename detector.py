@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import logging
+import pickle
 import re
 import time
+import warnings
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -12,7 +15,10 @@ import joblib
 import numpy as np
 import yaml
 from sklearn.ensemble import IsolationForest
+from sklearn.exceptions import InconsistentVersionWarning
 from sklearn.preprocessing import StandardScaler
+
+logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_RULES_PATH = PROJECT_ROOT / "rules.yaml"
@@ -102,7 +108,7 @@ class DetectionEngine:
             for rule in self.process_rules.get("lineage_rules", [])
         ]
 
-        # Benchmark ML bundle (saved by src/train.py)
+        # Benchmark ML bundle (saved by train_model.py)
         self._benchmark_scaler: StandardScaler | None = None
         self._benchmark_model: IsolationForest | None = None
         self._load_benchmark_model()
@@ -115,12 +121,28 @@ class DetectionEngine:
     def _load_benchmark_model(self) -> None:
         model_path = self.root / self.ml_cfg["model_path"]
         if model_path.exists():
-            bundle = joblib.load(model_path)
-            if isinstance(bundle, dict) and "model" in bundle and "scaler" in bundle:
-                self._benchmark_model = bundle["model"]
-                self._benchmark_scaler = bundle["scaler"]
-                return
-        # Deterministic fallback when model artifact hasn't been trained yet
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", InconsistentVersionWarning)
+                    bundle = joblib.load(model_path)
+                if isinstance(bundle, dict) and "model" in bundle and "scaler" in bundle:
+                    self._benchmark_model = bundle["model"]
+                    self._benchmark_scaler = bundle["scaler"]
+                    return
+            except (
+                InconsistentVersionWarning,
+                ImportError,
+                IndexError,
+                pickle.UnpicklingError,
+                TypeError,
+                ValueError,
+                OSError,
+                KeyError,
+                AttributeError,
+                EOFError,
+            ) as exc:
+                logger.warning("Could not load %s (%s); using deterministic fallback model.", model_path, exc)
+        # Deterministic fallback when model artifact is missing or built with another sklearn version
         rng = np.random.default_rng(int(self.ml_cfg.get("random_state", 42)))
         X_fallback = np.column_stack([
             np.clip(rng.normal(35, 8, 600), 0, 100),
