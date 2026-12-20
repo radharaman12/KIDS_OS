@@ -24,7 +24,7 @@ def load_rules_config(path: Path | str | None = None) -> dict[str, Any]:
     with cfg_path.open(encoding="utf-8") as fh:
         data = yaml.safe_load(fh)
     if not isinstance(data, dict):
-        raise ValueError(f"Invalid rules config format in {cfg_path}")
+        raise TypeError(f"Invalid rules config format in {cfg_path}")
     for section in ("general", "thresholds", "process_rules", "ml"):
         if section not in data:
             raise KeyError(f"Missing required section '{section}' in {cfg_path}")
