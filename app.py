@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import html
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import altair as alt
@@ -407,7 +407,7 @@ def render_alert_card(alert: dict[str, Any]) -> str:
     rule = html.escape(str(alert.get("rule", "")).upper())
     msg = html.escape(str(alert.get("message", "")))
     repeat_cnt = int(alert.get("repeat_count", 1))
-    repeat_html = f'<span class="repeat-chip">×{repeat_cnt}</span>' if repeat_cnt > 1 else ""
+    repeat_html = f'<span class="repeat-chip">&times;{repeat_cnt}</span>' if repeat_cnt > 1 else ""
     sim_html = '<span class="repeat-chip">SIM</span>' if alert.get("simulated") else ""
     return (
         f'<div class="{cls}">'
@@ -486,7 +486,7 @@ with st.sidebar:
         st.session_state.history_rows = []
         st.session_state.detector.reset_state()
         STORAGE.insert_alert({
-            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "time": datetime.now(UTC).astimezone().strftime("%Y-%m-%d %H:%M:%S"),
             "level": "INFO",
             "metric": "SOURCE",
             "value": 0.0,
@@ -506,7 +506,7 @@ with st.sidebar:
                 st.session_state.replay_collector = CSVReplayCollector(replay_df)
                 st.session_state.replay_source_name = uploaded.name
                 st.caption(f"Loaded {uploaded.name} ({len(replay_df)} rows)")
-            except Exception as exc:
+            except (OSError, ValueError, KeyError, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
                 st.error(f"Invalid CSV: {exc}")
         elif SAMPLE_REPLAY_PATH.exists():
             st.caption(f"Using built-in `{SAMPLE_REPLAY_PATH.name}`")
@@ -536,11 +536,10 @@ with st.sidebar:
     if col_r1.button("🔄 Refresh"):
         run_telemetry_tick()
         st.rerun()
-    if st.session_state.data_mode == "Live Host (psutil)":
-        if col_r2.button("🎯 Recalibrate"):
-            st.session_state.detector.reset_live_calibration()
-            st.toast("Live host ML baseline reset — recalibrating.")
-            st.rerun()
+    if st.session_state.data_mode == "Live Host (psutil)" and col_r2.button("🎯 Recalibrate"):
+        st.session_state.detector.reset_live_calibration()
+        st.toast("Live host ML baseline reset — recalibrating.")
+        st.rerun()
 
     st.markdown("<hr style='border-color:#1a3050; margin:16px 0;'>", unsafe_allow_html=True)
 
@@ -817,7 +816,7 @@ def render_alerts() -> None:
     search_text = st.text_input("Search message / metric / source", value="", placeholder="e.g. nmap, CPU, reverse shell")
 
     since_str: str | None = None
-    now = datetime.now()
+    now = datetime.now(UTC).astimezone()
     if window_choice == "Last 15 min":
         since_str = (now - timedelta(minutes=15)).strftime("%Y-%m-%d %H:%M:%S")
     elif window_choice == "Last 1 hour":
@@ -864,7 +863,7 @@ def render_alerts() -> None:
         st.download_button(
             label=f"⬇  Download Full Filtered Log as CSV ({len(export_df)} rows)",
             data=csv_bytes,
-            file_name=f"kids_alert_log_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
+            file_name=f"kids_alert_log_{datetime.now(UTC).astimezone().strftime('%Y%m%d_%H%M%S')}.csv",
             mime="text/csv",
         )
 

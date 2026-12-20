@@ -21,7 +21,7 @@ DEFAULT_RULES_PATH = PROJECT_ROOT / "rules.yaml"
 def load_rules_config(path: Path | str | None = None) -> dict[str, Any]:
     """Load and validate the YAML rules configuration file."""
     cfg_path = Path(path) if path else DEFAULT_RULES_PATH
-    with cfg_path.open("r", encoding="utf-8") as fh:
+    with cfg_path.open(encoding="utf-8") as fh:
         data = yaml.safe_load(fh)
     if not isinstance(data, dict):
         raise ValueError(f"Invalid rules config format in {cfg_path}")

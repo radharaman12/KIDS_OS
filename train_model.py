@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -34,8 +34,8 @@ from sklearn.metrics import (
 )
 from sklearn.preprocessing import StandardScaler
 
-from detector import PROJECT_ROOT, load_rules_config
 from database import AlertStorage
+from detector import PROJECT_ROOT, load_rules_config
 
 
 def generate_synthetic_benchmark(n_samples: int = 4000, seed: int = 42) -> pd.DataFrame:
@@ -132,7 +132,7 @@ def _downsample_roc(y_true: np.ndarray, y_score: np.ndarray, max_points: int = 8
         idx = np.linspace(0, len(fpr) - 1, max_points, dtype=int)
         fpr = fpr[idx]
         tpr = tpr[idx]
-    return [{"fpr": round(float(x), 4), "tpr": round(float(y), 4)} for x, y in zip(fpr, tpr)]
+    return [{"fpr": round(float(x), 4), "tpr": round(float(y), 4)} for x, y in zip(fpr, tpr, strict=True)]
 
 
 def _threshold_predict(df: pd.DataFrame, thresholds: dict[str, Any], features: list[str]) -> tuple[np.ndarray, np.ndarray]:
@@ -165,7 +165,7 @@ def train_and_evaluate(
     if dataset_path is not None:
         csv_path = Path(dataset_path)
         df = pd.read_csv(csv_path)
-        required = set(features + ["label"])
+        required = {*features, "label"}
         missing = required - set(df.columns)
         if missing:
             raise ValueError(f"Dataset missing required columns: {sorted(missing)}")
@@ -264,7 +264,7 @@ def train_and_evaluate(
         else {"normal": int((df["label"] == 0).sum()), "attack": int((df["label"] == 1).sum())}
     )
 
-    created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    created_at = datetime.now(UTC).astimezone().strftime("%Y-%m-%d %H:%M:%S")
     report: dict[str, Any] = {
         "created_at": created_at,
         "dataset_name": dataset_name,
@@ -272,10 +272,10 @@ def train_and_evaluate(
         "features": features,
         "split": {
             "strategy": "chronological 60/20/20",
-            "train_rows": int(len(train_df)),
-            "train_normal_rows": int(len(X_train_normal)),
-            "val_rows": int(len(val_df)),
-            "test_rows": int(len(test_df)),
+            "train_rows": len(train_df),
+            "train_normal_rows": len(X_train_normal),
+            "val_rows": len(val_df),
+            "test_rows": len(test_df),
             "test_attack_rate": round(float(y_test.mean()), 4),
         },
         "scenario_counts": scenario_counts,

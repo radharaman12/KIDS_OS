@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -24,7 +24,7 @@ from monitor import (
 
 def _make_metrics(**overrides):
     base = {
-        "timestamp": datetime(2026, 12, 20, 12, 0, 0),
+        "timestamp": datetime(2026, 12, 20, 12, 0, 0, tzinfo=UTC),
         "source_mode": "Simulated / Demo",
         "cpu": 30.0,
         "memory": 50.0,
@@ -49,7 +49,7 @@ class TestMonitor(unittest.TestCase):
 
     def test_simulation_normal_mode_excludes_attack_binaries(self) -> None:
         attack_names = {s["process"] for s in ATTACK_SCENARIOS}
-        self.assertTrue(attack_names.isdisjoint(set(BENIGN_PROCESS_NAMES)))
+        self.assertTrue(attack_names.isdisjoint(BENIGN_PROCESS_NAMES))
 
         collector = SimulationCollector(seed=7)
         for tick in range(50):
@@ -257,7 +257,7 @@ class TestDatabase(unittest.TestCase):
 
     def test_snapshot_round_trip(self) -> None:
         self.store.insert_snapshot({
-            "timestamp": datetime(2026, 12, 20, 12, 0, 0),
+            "timestamp": datetime(2026, 12, 20, 12, 0, 0, tzinfo=UTC),
             "source_mode": "Simulated / Demo",
             "cpu": 41.2,
             "memory": 58.3,

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import random
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -135,11 +136,9 @@ class LiveHostCollector:
         self._self_proc = psutil.Process(os.getpid())
         self._boot_time = self._safe_boot_time()
         # Prime CPU counters so subsequent calls reflect real intervals
-        try:
+        with contextlib.suppress(psutil.Error, OSError):
             psutil.cpu_percent(interval=None)
             self._self_proc.cpu_percent(interval=None)
-        except (psutil.Error, OSError):
-            pass
 
     @staticmethod
     def _safe_net_counters():
@@ -216,7 +215,7 @@ class LiveHostCollector:
 
     def collect(self, attack_mode: bool = False, tick: int = 0) -> dict[str, Any]:
         """Collect one snapshot of real host metrics."""
-        now_dt = datetime.now()
+        now_dt = datetime.now(UTC).astimezone()
         now_mono = time.monotonic()
         elapsed = max(0.2, now_mono - self._last_time)
         self._last_time = now_mono
@@ -300,7 +299,7 @@ class SimulationCollector:
 
     def collect(self, attack_mode: bool = False, tick: int = 0) -> dict[str, Any]:
         """Generate one synthetic telemetry snapshot with valid bounded units."""
-        now_dt = datetime.now()
+        now_dt = datetime.now(UTC).astimezone()
         cpu = clamp(float(self._rng.normal(35, 8)), 0.0, 100.0)
         memory = clamp(float(self._rng.normal(55, 5)), 0.0, 100.0)
         net_rx = max(0.0, float(self._rng.normal(150, 30)))
@@ -371,7 +370,7 @@ class CSVReplayCollector:
         self._py_rng = random.Random(42)
 
     @classmethod
-    def from_path(cls, path: Path | str) -> "CSVReplayCollector":
+    def from_path(cls, path: Path | str) -> CSVReplayCollector:
         return cls(pd.read_csv(path))
 
     @property
@@ -403,7 +402,7 @@ class CSVReplayCollector:
         }]
 
         metrics: dict[str, Any] = {
-            "timestamp": datetime.now(),
+            "timestamp": datetime.now(UTC).astimezone(),
             "source_mode": "CSV Replay",
             "cpu": round(clamp(float(row["cpu"]), 0.0, 100.0), 2),
             "memory": round(clamp(float(row["memory"]), 0.0, 100.0), 2),
